@@ -1,7 +1,7 @@
 """fp32 residual stream for MOSS-Image, as anima_lora's ``GenerateRequest.stream``
 (``library/moss/loader.py::stream_fp32_``): the stream, modulation, norms, embedders and
-head run in fp32 around the block GEMMs, which stay in the model's own format (bf16, or
-INT8 / fp8 on a quantized file).
+head run in fp32 around the block GEMMs, which stay in the model's compute format (fp16 or
+bf16, or INT8 / fp8 on a quantized file with inputs and outputs in that dtype).
 
 Activations on ComfyUI's ``MOSSImage`` follow ``x.dtype`` and non-block ops cast their
 weight to it, so no weight changes and any loaded MODEL can be patched, dynamic VRAM and
@@ -12,14 +12,14 @@ two text blocks run in fp32 whole, attention included, on SDPA: FlashAttention r
 fp32.
 
 An isolated ref's keys and values (``ref_kv``, cached or not) come from
-a stream in the compute dtype, since they join the blocks' attention there. A joint ref,
-in the sequence, runs in fp32.
+a stream in the compute dtype, since they join the blocks' attention there; with fp16
+blocks from a bf16 one (``ref_stream_bf16_``). A joint ref, in the sequence, runs in fp32.
 
 The text embedder reads the prompt, the text rows of the RoPE table and the text mask,
 not the latent or the timestep, so ``TextCache`` runs it once per distinct prompt in a
 queued run instead of once per forward.
 
-A copy of ComfyUI-MOSS-Toolkit's ``stream.py`` (0.17.1) without its node, with
+From ComfyUI-MOSS-Toolkit's ``stream.py`` (0.17.1) without its node, with
 ``is_core_moss`` from its ``reference.py``. The wrapper key is the Toolkit's, so a MODEL
 patched by both carries one stream, not two.
 """
@@ -27,9 +27,11 @@ patched by both carries one stream, not two.
 import logging
 
 import comfy.model_management
+import comfy.ops
 import comfy.patcher_extension
 import torch
 from comfy.ldm.modules.attention import attention_pytorch
+from comfy.quant_ops import QuantizedTensor
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +192,71 @@ def apply_model_wrapper(executor, x, t, c_concat=None, *args, text_cache=None, *
             del dit.forward
         else:
             dit.forward = previous
+
+
+def ref_stream_bf16_(model):
+    """Keeps an isolated ref's stream in bf16 on a MODEL whose blocks compute in fp16, and hands
+    its keys and values on in fp16. MOSS-Image's stream peaks near 61,400 at 1 MP, 6 % under
+    fp16's limit. After the compile patch, whose clone can run another DiT."""
+    dit = model.get_model_object("diffusion_model")
+    preprocess = type(dit).preprocess_refs
+
+    def preprocess_refs(refs, transformer_options={}):
+        kv = preprocess(dit, [ref.to(torch.bfloat16) for ref in refs], transformer_options)
+        out = kv.view(torch.float16)
+        for i in range(kv.shape[1]):  # in place: at 1 MP the tensor is about 2 GB
+            out[:, i] = kv[:, i].to(torch.float16)
+        return out
+
+    model.add_object_patch("diffusion_model.preprocess_refs", preprocess_refs)
+
+
+FUSED_ACT_KEY = "optimized_sorry_fused_act_fp16"
+
+
+class _LabelledCast(comfy.ops.CastBiasWeightContext):
+    """``comfy.ops.CastBiasWeightContext``, except that an INT8 weight asked for in an input's dtype
+    keeps its INT8 data and changes only its dtype label. ComfyUI's dequantizes it."""
+
+    def __init__(self, linear=None, input=None, **kwargs):
+        self.label = None
+        if (
+            input is not None
+            and not isinstance(input, QuantizedTensor)
+            and isinstance(getattr(linear, "weight", None), QuantizedTensor)
+            and getattr(linear, "quant_format", None) == "int8_tensorwise"
+            and linear.weight.dtype != input.dtype
+        ):
+            self.label = input.dtype
+            kwargs = {"dtype": linear.weight.dtype, "device": input.device, "bias_dtype": input.dtype, **kwargs}
+            input = None
+        super().__init__(linear, input, **kwargs)
+
+    def __enter__(self):
+        weight, bias = super().__enter__()
+        if self.label is not None:
+            weight = weight.to(dtype=self.label)
+        return weight, bias
+
+
+def fused_act_fp16_(model):
+    """Keeps ``ffn_down``'s activation inside its INT8 kernel on uncompiled fp16 blocks.
+    ``comfy.ops.linear_input_act`` casts the weight to the input's dtype, which dequantizes an INT8
+    weight loaded as bf16; the kernel is then skipped and the activation runs op by op, a fifth of
+    the forward's time. The cast is swapped, not ``linear_input_act``: ComfyUI-MOSS-Toolkit's LoRA
+    wraps that one. In place for the call only."""
+
+    def wrapper(executor, *args, **kwargs):
+        previous = comfy.ops.CastBiasWeightContext
+        comfy.ops.CastBiasWeightContext = _LabelledCast
+        try:
+            return executor(*args, **kwargs)
+        finally:
+            comfy.ops.CastBiasWeightContext = previous
+
+    kind = comfy.patcher_extension.WrappersMP.APPLY_MODEL
+    model.remove_wrappers_with_key(kind, FUSED_ACT_KEY)
+    model.add_wrapper_with_key(kind, FUSED_ACT_KEY, wrapper)
 
 
 def stream_fp32_core(model):

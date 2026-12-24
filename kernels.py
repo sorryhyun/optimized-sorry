@@ -14,7 +14,7 @@ import sys
 
 import torch
 
-from . import anima_fa2
+from .anima import fa2 as anima_fa2
 
 logger = logging.getLogger(__name__)
 

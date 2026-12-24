@@ -12,6 +12,10 @@ GEMMs accumulate in fp32 either way, so the time is level and the error is about
 loader holds the weights in fp16, so a LoRA node after it rounds to fp16 too; the patch node can
 only change the compute dtype, and what ComfyUI merges into bf16 weights stays rounded to bf16.
 
+MOSS-Image's blocks take and give fp16 under the same condition, on an unquantized file and on an
+INT8 one, whose kernels then read and write fp16 (:func:`compute_fp16_moss_`). On an INT8 Base the kernels also round their inputs less a calibrated mean, and compiled
+INT8 blocks run a LoRA beside the weights instead of merged into them (:mod:`.moss.int8`).
+
 A VAE connected to either node comes back in fp16 where ComfyUI would run it in bf16, if it is
 the Qwen-Image VAE Anima uses (:func:`vae_fp16`).
 
@@ -25,6 +29,7 @@ calls first and hands the rest to the earlier one.
 from __future__ import annotations
 
 import logging
+import uuid
 
 import comfy.model_detection
 import comfy.model_management
@@ -34,9 +39,10 @@ import folder_paths
 import torch
 from comfy.ldm.wan.vae import WanVAE
 
-from . import anima_fa2, anima_stream, moss_fa2, moss_stream
+from .anima import fa2 as anima_fa2, stream as anima_stream
 from .kernels import fa2_loaded
 from .block_compile import compile_blocks, compile_moss_layers, cpp_compiler_available
+from .moss import fa2 as moss_fa2, int8 as moss_int8, stream as moss_stream
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +101,24 @@ def compute_fp16_(model):
     return True
 
 
+def compute_fp16_moss_(model):
+    """Sets fp16 as the compute dtype of a bf16 MOSS-Image patcher, quantized or not: the block
+    linears' inputs and outputs, beside the fp32 stream. Returns whether it computes in fp16 now,
+    which it may have done before (this node after its loader)."""
+    if anima_stream.compute_dtype(model) == torch.float16:
+        return True
+    if anima_stream.compute_dtype(model) != torch.bfloat16 or comfy.model_management.args.bf16_unet:
+        return False
+    if model.model.model_config.quant_config is None:
+        model.set_model_compute_dtype(torch.float16)
+    else:
+        # set_model_compute_dtype also forces a weight cast, and on a plain patcher (the compiled
+        # one) that dequantizes every INT8 weight and runs a float matmul, twice the time
+        model.add_object_patch("manual_cast_dtype", torch.float16)
+        model.patches_uuid = uuid.uuid4()
+    return True
+
+
 def vae_fp16(vae):
     """``vae`` in fp16, sharing nothing with the one given, if it is the Qwen-Image VAE (Wan 2.1's
     class) in ComfyUI's default bf16; else ``vae`` as it is, ``--bf16-vae`` included. Its
@@ -147,10 +171,18 @@ def optimize(model, compile=True, attention="optimized"):
                     "this node's loader, MOSS-Image Loader or Load Diffusion Model for it."
                 )
             m = model.clone()
+        half = stream and attention == "optimized" and moss_fa2.OUT_DTYPE and compute_fp16_moss_(m)
         if attention == "optimized":
             fa2 = moss_fa2.fa2_fp16_(m)
         if compile:
             m = compile_moss_layers(m)
+        if half:
+            moss_stream.ref_stream_bf16_(m)
+            if not compile:
+                moss_stream.fused_act_fp16_(m)
+        if stream and m.model.model_config.quant_config is not None:
+            moss_int8.int8_sides_(m, compiled=compile, means=half)
+        logger.info("Optimized Sorry: MOSS-Image computes in %s.", anima_stream.compute_dtype(m))
     else:
         logger.info(
             "Optimized Sorry: %s is neither Anima nor MOSS-Image; the stream and the optimized "

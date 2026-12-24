@@ -16,7 +16,7 @@ object patches, so they exist before a compiled block is first traced.
 ``comfy_kitchen.int8_linear`` rounds the value, scale and quotient to bf16 around its
 activation division on a bf16 input (comfy-kitchen#289). :func:`int8_kernel_fp32_` gives
 each INT8 block linear an fp32 input and rounds its output back, as anima_lora's
-``Int8TrainLinear`` does. A kitchen that divides in fp32 (:mod:`.kitchen`, the
+``Int8TrainLinear`` does. A kitchen that divides in fp32 (:mod:`..kitchen`, the
 comfy-kitchen fork) needs none of it: a linear that reads the fp32 stream keeps its fp32
 input and only has its output rounded back, and every other one is left alone.
 
@@ -33,7 +33,7 @@ import comfy.patcher_extension
 import torch
 from comfy.ldm.modules.attention import AttentionTensorContainer
 
-from .kitchen import kernel_divides_fp32
+from ..kitchen import kernel_divides_fp32
 
 logger = logging.getLogger(__name__)
 

@@ -31,7 +31,10 @@ embedder, the reference KV pass) and other head dims go to the override it found
 attention; a masked or fp32 one among them (the fp32 stream's text embedder) goes to SDPA when
 there is no earlier override.
 
-A copy of ComfyUI-MOSS-Toolkit's ``fa2.py`` (0.17.2) without its node.
+Behind fp16 block linears (``nodes.compute_fp16_moss_``) the output is written in fp16, where the
+wheel can (``OUT_DTYPE``, ``261222`` on); behind bf16 ones it is bf16, as before.
+
+From ComfyUI-MOSS-Toolkit's ``fa2.py`` (0.17.2) without its node; the fp16 output is this pack's.
 """
 
 import inspect
@@ -51,6 +54,9 @@ try:
     from flash_attn.flash_attn_interface import _wrapped_flash_attn_forward_f16in as forward_f16in
 except ImportError:
     forward_f16in = None
+
+# Whether the wheel can write the output in fp16.
+OUT_DTYPE = flash_attn_f16in_func is not None and "out_dtype" in inspect.signature(flash_attn_f16in_func).parameters
 
 OVERRIDE_KEY = "optimized_attention_override"
 WRAPPER_KEY = "moss_toolkit_fa2_bias"
@@ -130,11 +136,12 @@ def bias_cols(bias, image_tokens):
     return (bias != 0).any(0).nonzero().squeeze(1) + image_tokens
 
 
-def biased_attention(q, k, v, bias, cols, scale, s_acc=-1):
+def biased_attention(q, k, v, bias, cols, scale, s_acc=-1, half=False):
     """Attention of ``q``, ``k``, ``v`` (``(B, N, H, 128)``) with ``bias`` (``(B or 1, N_k)``)
-    added to the logits of keys ``cols`` (zero on every other key); bf16 ``(B, N, H, 128)``."""
+    added to the logits of keys ``cols`` (zero on every other key); ``(B, N, H, 128)`` in bf16,
+    or in fp16 with ``half`` (``OUT_DTYPE`` wheels)."""
     q, k, v = (t.to(torch.float16) for t in (q, k, v))
-    out, lse, _ = forward_f16in(q, k, v, scale, s_acc)
+    out, lse, _ = forward_f16in(q, k, v, scale, s_acc, *((True,) if half else ()))
     if cols.numel() == 0:
         return out
     weight = torch.expm1(bias.reshape(bias.shape[0], -1)[:, cols].float())  # (B, P)
@@ -183,12 +190,15 @@ def fa2_fp16_(model):
                 b, d = q.shape[0], q.shape[-1] // heads
                 q, k, v = (t.view(b, -1, heads, d) for t in (q, k, v))
                 if flash_attn_f16in_takes(q, k, v):
+                    half = OUT_DTYPE and v.dtype == torch.float16
                     if mask is None:
                         extra = {} if s_acc < 0 else {"s_acc": s_acc}
+                        if half:
+                            extra["out_dtype"] = torch.float16
                         out = flash_attn_f16in_func(q, k, v, softmax_scale=kwargs.get("scale"), **extra)
                     else:
                         scale = kwargs.get("scale") or d ** -0.5
-                        out = biased_attention(q, k, v, mask, cols, scale, s_acc)
+                        out = biased_attention(q, k, v, mask, cols, scale, s_acc, half)
                     return out.flatten(2).to(args[2].dtype)
         if previous is not None:
             return previous(func, *args, **kwargs)

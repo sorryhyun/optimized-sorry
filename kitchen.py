@@ -1,7 +1,7 @@
 """Whether ``comfy_kitchen``'s INT8 linear divides a bf16 activation in fp32.
 
 Stock comfy-kitchen rounds the value, its scale and the quotient to the input's dtype around
-the activation division (comfy-kitchen#289), so :func:`anima_stream.int8_kernel_fp32_` hands
+the activation division (comfy-kitchen#289), so :func:`.anima.stream.int8_kernel_fp32_` hands
 each INT8 block linear an fp32 input and rounds the output back. The fork
 (github.com/sorryhyun/comfy-kitchen, ``0.2.43+anima.*``) divides in fp32 whatever the input,
 and a bf16 input then gives what the workaround gives, without the fp32 copy of every

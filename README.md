@@ -24,6 +24,16 @@ the blocks compute in, and a LoRA stays rounded to that model's bf16 weights. `-
 bf16. ComfyUI's `--fast fp16_accumulation` makes these fp16 blocks faster and takes most of the
 precision back.
 
+MOSS-Image does the same behind any loader, INT8 included: its kernels then take and give fp16. An isolated reference image keeps a bf16 stream, which can come near fp16's largest value.
+On an INT8 MOSS-Image Base the kernels also round their inputs less a mean calibrated for each layer
+(`moss/channel_mean.safetensors`, 4 MB), and add its product with the layer's weights back; it is
+computed in under a second a load. SFT and other checkpoints go without it.
+
+Merging a LoRA into INT8 weights rounds them to INT8 again and loses much of a GPTQ file's accuracy.
+With `compile` on, the Optimized Sorry node takes the LoRAs of the loaders before it back out of an
+INT8 MOSS-Image's merge and runs them beside the weights, so put it after them. LoKr, LoHa and DoRA are
+merged as before, and so is any LoRA with `compile` off, or added after the loader node alone.
+
 Both nodes take an optional **vae** and give it back. The Qwen-Image VAE, which Anima uses, comes
 out in fp16 instead of ComfyUI's bf16, closer to an fp32 decode at the same speed; connect the
 node's VAE output to VAE Decode. Any other VAE passes through. (`--fp16-vae` at launch does this
@@ -57,8 +67,9 @@ passes the rest to the one before it; a second compile replaces the first.
 
 ## Sources
 
-`anima_stream.py` and `anima_fa2.py` are copies of ComfyUI-Anima_lora-Adapter 3.17.0, with the
+`anima/stream.py` and `anima/fa2.py` are copies of ComfyUI-Anima_lora-Adapter 3.17.0, with the
 fp16 compute dtype added here;
-`moss_stream.py` and `moss_fa2.py` of ComfyUI-MOSS-Toolkit 0.17.1; `block_compile.py` takes
+`moss/stream.py` and `moss/fa2.py` of ComfyUI-MOSS-Toolkit 0.17.1, with the fp16 blocks added;
+`moss/int8.py` and its means of [anima_lora](https://github.com/sorryhyun/anima_lora); `block_compile.py` takes
 the Anima path from ComfyUI-Anima-BlockCompile 0.1.0 and the MOSS path from
 ComfyUI-Spectrum-KSampler 2.15.0.
