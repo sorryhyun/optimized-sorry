@@ -10,7 +10,7 @@ measured on Base without a LoRA. ``W mean`` is computed here from the weights as
 merged into them, once per load.
 
 LoRA: ComfyUI merges one into an INT8 weight by rounding the sum to INT8 again, stochastically, which
-loses a GPTQ file's weights. Compiled blocks add ``up(down(x))`` to the kernel's output instead.
+loses a GPTQ file's weights. Here ``up(down(x))`` is added to the kernel's output instead.
 """
 
 import contextlib
@@ -81,6 +81,21 @@ def _mean_out(module, mean):
         return weight @ mean
 
 
+def _fused_lora(linear_input_act, modules):
+    """``comfy.ops.linear_input_act`` with the LoRAs of ``modules``, whose ``lora_down`` is INT8."""
+
+    def with_lora(linear, x, input_act, act_weight=None, act_eps=0.0, residual=None, residual_scale=None):
+        out = linear_input_act(linear, x, input_act, act_weight, act_eps, residual, residual_scale)
+        if linear not in modules:
+            return out
+        low = linear.lora_down.linear_input_act(
+            x, None, input_act=input_act, input_act_weight=act_weight, input_act_eps=act_eps
+        )
+        return out + torch.nn.functional.linear(low.to(out.dtype), linear.lora_up.to(out.dtype))
+
+    return with_lora
+
+
 def _is_side(patch):
     """Whether a ComfyUI weight patch is a plain LoRA on the whole weight or on a slice of its rows
     (one of a fused ``qkv``). LoKr, DoRA and the rest need the weight and stay merged."""
@@ -122,12 +137,12 @@ def _take_loras(model, linears):
 
 def int8_sides_(model, compiled=True, means=True):
     """Puts the mean and the LoRAs on an INT8 MOSS-Image patcher, in place: the mean on Base with
-    ``means``, the LoRAs where the blocks are ``compiled``. After the compile patch, whose clone can
-    run another DiT, and after whatever patches the reference pass.
+    ``means``. After the compile patch, whose clone can run another DiT, and after whatever patches
+    the reference pass.
 
-    Uncompiled, ``ffn_down``'s activation is part of the INT8 kernel, which leaves no place to take a
-    mean off or to add a LoRA, and costs a fifth of the forward outside it: ``ffn_down`` goes without
-    the mean, and LoRAs are merged."""
+    Uncompiled, ``ffn_down``'s activation is part of the INT8 kernel and costs a fifth of the forward
+    outside it, so nothing gets at the linear's input: it goes without the mean, and its LoRA's
+    ``down`` runs as a small INT8 kernel with the same activation (:func:`_fused_lora`)."""
     kind = comfy.patcher_extension.WrappersMP.APPLY_MODEL
     model.remove_wrappers_with_key(kind, WRAPPER_KEY)
     base, dit = model.model, model.get_model_object("diffusion_model")
@@ -135,8 +150,8 @@ def int8_sides_(model, compiled=True, means=True):
         f"layers.{i}.proj.{name}": module
         for i, block in enumerate(dit.layers)
         for name, module in block.proj.items()
-        if compiled or name != "ffn_down"
     }
+    fused = set() if compiled else {name for name in linears if name.endswith("ffn_down")}
     if any(
         getattr(m, "quant_format", None) != "int8_tensorwise" or m.bias is not None or m._full_precision_mm
         for m in linears.values()
@@ -145,8 +160,8 @@ def int8_sides_(model, compiled=True, means=True):
     centres = {}
     if means and is_base(dit):
         file = comfy.utils.load_torch_file(str(MEANS))
-        centres = {name: file[name.replace(".qkv", ".q")] for name in linears}  # q, k and v read one input
-    loras = _take_loras(model, linears) if compiled else {}
+        centres = {name: file[name.replace(".qkv", ".q")] for name in linears if name not in fused}  # q, k and v read one input
+    loras = _take_loras(model, linears)
     linears = {name: m for name, m in linears.items() if name in centres or name in loras}
     if not linears:
         return
@@ -167,6 +182,10 @@ def int8_sides_(model, compiled=True, means=True):
             down, up = loras.get(name, (None, None))
             module.lora_down = None if down is None else down.to(device)
             module.lora_up = None if up is None else up.to(device)
+            if name in fused:
+                module.lora_down = module.weight.requantize_from_float(
+                    module.lora_down, scale="recalculate", stochastic_rounding=0
+                )
             module.input_mean = module.input_mean_out = None
             if name in centres:
                 # fp16 as the blocks' inputs, so that taking it off is one op; W mean is of the same
@@ -177,7 +196,12 @@ def int8_sides_(model, compiled=True, means=True):
     @contextlib.contextmanager
     def sides(device):
         set_up(device)
-        saved = [(m, type(m), m.__dict__.get("comfy_force_forward")) for m in linears.values()]
+        saved = [
+            (m, type(m), m.__dict__.get("comfy_force_forward")) for name, m in linears.items() if name not in fused
+        ]
+        act = comfy.ops.linear_input_act
+        if not fused.isdisjoint(loras):
+            comfy.ops.linear_input_act = _fused_lora(act, {linears[name] for name in fused if name in loras})
         for module, cls, _ in saved:
             module.__class__ = _with_sides(cls)
             if module.lora_down is not None:
@@ -185,6 +209,7 @@ def int8_sides_(model, compiled=True, means=True):
         try:
             yield
         finally:
+            comfy.ops.linear_input_act = act
             for module, cls, force in saved:
                 module.__class__ = cls
                 if force is not None:

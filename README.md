@@ -27,12 +27,12 @@ precision back.
 MOSS-Image does the same behind any loader, INT8 included: its kernels then take and give fp16. An isolated reference image keeps a bf16 stream, which can come near fp16's largest value.
 On an INT8 MOSS-Image Base the kernels also round their inputs less a mean calibrated for each layer
 (`moss/channel_mean.safetensors`, 4 MB), and add its product with the layer's weights back; it is
-computed in under a second a load. SFT and other checkpoints go without it.
+computed in under a second a load. With `compile` off, `ffn_down` goes without. SFT and other checkpoints go without it.
 
 Merging a LoRA into INT8 weights rounds them to INT8 again and loses much of a GPTQ file's accuracy.
-With `compile` on, the Optimized Sorry node takes the LoRAs of the loaders before it back out of an
-INT8 MOSS-Image's merge and runs them beside the weights, so put it after them. LoKr, LoHa and DoRA are
-merged as before, and so is any LoRA with `compile` off, or added after the loader node alone.
+The Optimized Sorry node takes the LoRAs of the loaders before it back out of an INT8 MOSS-Image's
+merge and runs them beside the weights, so put it after them. LoKr, LoHa and DoRA are merged as before,
+and so is any LoRA added after the loader node alone.
 
 Both nodes take an optional **vae** and give it back. The Qwen-Image VAE, which Anima uses, comes
 out in fp16 instead of ComfyUI's bf16, closer to an fp32 decode at the same speed; connect the

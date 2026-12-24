@@ -13,7 +13,7 @@ loader holds the weights in fp16, so a LoRA node after it rounds to fp16 too; th
 only change the compute dtype, and what ComfyUI merges into bf16 weights stays rounded to bf16.
 
 MOSS-Image's blocks take and give fp16 under the same condition, on an unquantized file and on an
-INT8 one, whose kernels then read and write fp16 (:func:`compute_fp16_moss_`). On an INT8 Base the kernels also round their inputs less a calibrated mean, and compiled
+INT8 one, whose kernels then read and write fp16 (:func:`compute_fp16_moss_`). On an INT8 Base the kernels also round their inputs less a calibrated mean, and
 INT8 blocks run a LoRA beside the weights instead of merged into them (:mod:`.moss.int8`).
 
 A VAE connected to either node comes back in fp16 where ComfyUI would run it in bf16, if it is
