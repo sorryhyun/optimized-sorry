@@ -131,14 +131,14 @@ def vae_fp16(vae):
     return comfy.sd.VAE(sd=vae.get_sd(), device=vae.device, dtype=torch.float16)
 
 
-def optimize(model, compile=True, attention="optimized"):
+def optimize(model, attention="optimized"):
     """A clone of ``model`` with the fp32 stream and the chosen patches; ``model`` itself is
     not changed."""
     dit = model.get_model_object("diffusion_model")
     kind = model_kind(dit)
     stream = False
     fa2 = False
-    compile = compile and cpp_compiler_available()
+    compile = cpp_compiler_available()
 
     if kind == "anima":
         m = model.clone()
@@ -200,13 +200,8 @@ def optimize(model, compile=True, attention="optimized"):
     return m
 
 
-def _options(compile_default=True):
+def _options():
     return {
-        "compile": ("BOOLEAN", {
-            "default": compile_default,
-            "tooltip": "torch.compile each DiT block (inductor). The first sample compiles "
-            "(slow), later ones run faster. Without a C++ compiler the blocks stay eager.",
-        }),
         # optimized by default where the build is installed; INPUT_TYPES is read anew on
         # every page load, so a restart after installing it is enough.
         "attention": (ATTENTIONS, {
@@ -246,8 +241,8 @@ class DiTModelSorry:
         "Load Diffusion Model (Optimized Sorry): its weights are fp16 and round the LoRA less."
     )
 
-    def patch(self, model, compile=True, attention="optimized", vae=None):
-        return (optimize(model, compile, attention), vae_fp16(vae))
+    def patch(self, model, attention="optimized", vae=None):
+        return (optimize(model, attention), vae_fp16(vae))
 
 
 def fuse_int8_qkv(state):
@@ -319,10 +314,10 @@ class DiTModelSorryLoader:
         "and the Optimized Sorry node instead."
     )
 
-    def load(self, unet_name, compile=True, attention="optimized", vae=None):
+    def load(self, unet_name, attention="optimized", vae=None):
         path = folder_paths.get_full_path_or_raise("diffusion_models", unet_name)
         model = load_file_dit(path, {}, prefer_fp16=_takes_fp16(attention))
-        return (optimize(model, compile, attention), vae_fp16(vae))
+        return (optimize(model, attention), vae_fp16(vae))
 
 
 NODE_CLASS_MAPPINGS = {

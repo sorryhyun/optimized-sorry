@@ -2,7 +2,7 @@
 
 One place for the speed and precision settings of Anima and MOSS-Image in ComfyUI:
 
-- **compile**: `torch.compile` per DiT block (inductor). The first sample compiles, later ones
+- `torch.compile` per DiT block (inductor), always on. The first sample compiles, later ones
   run faster. Without a C++ compiler (MSVC `cl.exe` on Windows) the blocks stay eager.
 - **attention**: `optimized` runs the blocks' attention on the RTX 50-series FlashAttention
   build ([flash-attention-fp16](https://github.com/sorryhyun/flash-attention-fp16), sm_120,
@@ -24,10 +24,12 @@ the blocks compute in, and a LoRA stays rounded to that model's bf16 weights. `-
 bf16. ComfyUI's `--fast fp16_accumulation` makes these fp16 blocks faster and takes most of the
 precision back.
 
-MOSS-Image does the same behind any loader, INT8 included: its kernels then take and give fp16. An isolated reference image keeps a bf16 stream, which can come near fp16's largest value.
+MOSS-Image does the same behind any loader, INT8 included: its kernels then take and give fp16. An
+isolated reference image keeps a bf16 stream, which can come near fp16's largest value.
 On an INT8 MOSS-Image Base the kernels also round their inputs less a mean calibrated for each layer
 (`moss/channel_mean.safetensors`, 4 MB), and add its product with the layer's weights back; it is
-computed in under a second a load. With `compile` off, `ffn_down` goes without. SFT and other checkpoints go without it.
+computed in under a second a load. Blocks that stay eager have it on every layer but `ffn_down`. SFT
+and other checkpoints go without it.
 
 Merging a LoRA into INT8 weights rounds them to INT8 again and loses much of a GPTQ file's accuracy.
 The Optimized Sorry node takes the LoRAs of the loaders before it back out of an INT8 MOSS-Image's
