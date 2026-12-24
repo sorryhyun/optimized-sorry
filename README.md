@@ -13,8 +13,9 @@ One place for the speed and precision settings of Anima and MOSS-Image in ComfyU
   (Linux x86_64 and Windows x64; torch 2.12+ on CUDA 13); nothing is installed for you.
 
 The fp32 residual stream is always on: the stream, modulation, norms, embedders and head run
-in fp32 around the block GEMMs (fp16, bf16, INT8 or fp8). A seed renders differently from a bf16
-stream. It needs ComfyUI's own MOSS-Image model; the moss-image node's DiT keeps its own.
+in fp32 around the block GEMMs (fp16, bf16, INT8 or fp8), and so does Anima's text adapter, which
+runs once a prompt. A seed renders differently from a bf16 stream. It needs ComfyUI's own
+MOSS-Image model; the moss-image node's DiT keeps its own.
 
 On Anima without INT8, `optimized` attention also moves the block GEMMs and the attention's output
 from bf16 to fp16, where the wheel can write fp16 (`261222` on). They still accumulate in fp32, so
@@ -70,7 +71,7 @@ passes the rest to the one before it; a second compile replaces the first.
 ## Sources
 
 `anima/stream.py` and `anima/fa2.py` are copies of ComfyUI-Anima_lora-Adapter 3.17.0, with the
-fp16 compute dtype added here;
+fp16 compute dtype and the fp32 text adapter added here;
 `moss/stream.py` and `moss/fa2.py` of ComfyUI-MOSS-Toolkit 0.17.1, with the fp16 blocks added;
 `moss/int8.py` and its means of [anima_lora](https://github.com/sorryhyun/anima_lora); `block_compile.py` takes
 the Anima path from ComfyUI-Anima-BlockCompile 0.1.0 and the MOSS path from

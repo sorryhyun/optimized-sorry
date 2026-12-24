@@ -21,7 +21,8 @@ comfy-kitchen fork) needs none of it: a linear that reads the fp32 stream keeps 
 input and only has its output rounded back, and every other one is left alone.
 
 A copy of ComfyUI-Anima_lora-Adapter's ``stream.py`` (3.17.0) without its nodes, with that
-kitchen check in :func:`int8_kernel_fp32_`, and with :func:`compute_dtype`. The wrapper and hook keys are the
+kitchen check in :func:`int8_kernel_fp32_`, and with :func:`compute_dtype` and
+:func:`adapter_fp32_`. The wrapper and hook keys are the
 Adapter's, so a MODEL patched by both carries one stream, not two.
 """
 
@@ -172,6 +173,31 @@ def rope_fp32_(model, compute):
             model.add_object_patch(f"diffusion_model.blocks.{i}.{name}.attn_op", rounded(attn.attn_op))
 
 
+def adapter_fp32_(model):
+    """The ``llm_adapter`` computes in fp32 on its kept weights, as anima_lora's
+    ``adapter_fp32_``. ComfyUI runs it once a conditioning, before the first step, and rounds
+    its output to the compute dtype on the way to the blocks, whose cross-attention k / v
+    linears read no more than that."""
+    if not hasattr(model.get_model_object("diffusion_model"), "llm_adapter"):
+        return
+    uncast = []
+
+    def widen(adapter, inputs):
+        off = [m for m in adapter.modules() if getattr(m, "comfy_cast_weights", True) is False]
+        for module in off:
+            module.comfy_cast_weights = True
+        uncast.extend(off)
+        return (inputs[0].float(), *inputs[1:])
+
+    def restore(_adapter, _inputs, _output):
+        for module in uncast:
+            module.comfy_cast_weights = False
+        uncast.clear()
+
+    _add_hook(model, "diffusion_model.llm_adapter._forward_pre_hooks", widen)
+    _add_hook(model, "diffusion_model.llm_adapter._forward_hooks", restore)
+
+
 def stream_fp32_(model, rope=True):
     """Installs the stream on ``model``, a patcher already cloned for this node. Returns
     whether it did: anything it cannot run on stays as it is, so a graph keeps working.
@@ -195,6 +221,7 @@ def stream_fp32_(model, rope=True):
                 _add_hook(model, f"{path}._forward_pre_hooks", to_compute)
     if rope:
         rope_fp32_(model, compute)
+    adapter_fp32_(model)
     patcher_extension = comfy.patcher_extension
     model.remove_wrappers_with_key(patcher_extension.WrappersMP.APPLY_MODEL, WRAPPER_KEY)
     model.remove_wrappers_with_key(patcher_extension.WrappersMP.DIFFUSION_MODEL, WRAPPER_KEY)
