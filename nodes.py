@@ -16,8 +16,9 @@ MOSS-Image's blocks take and give fp16 under the same condition, on an unquantiz
 INT8 one, whose kernels then read and write fp16 (:func:`compute_fp16_moss_`). On an INT8 Base the kernels also round their inputs less a calibrated mean, and
 INT8 blocks run a LoRA beside the weights instead of merged into them (:mod:`.moss.int8`).
 
-A VAE connected to either node comes back in fp16 where ComfyUI would run it in bf16, if it is
-the Qwen-Image VAE Anima uses (:func:`vae_fp16`).
+A VAE connected to either node comes back in fp16 if it is the Qwen-Image VAE Anima uses, which
+ComfyUI runs in bf16, or the FLUX.2 VAE MOSS-Image uses, which the moss-image node's loaders hold
+in fp32 (:func:`vae_fp16`).
 
 The patches go on in one order: stream, then FA2 (both are wrappers, object patches and
 transformer options, which ``clone`` copies), then compile, whose non-dynamic clone keeps
@@ -121,11 +122,23 @@ def compute_fp16_moss_(model):
 
 def vae_fp16(vae):
     """``vae`` in fp16, sharing nothing with the one given, if it is the Qwen-Image VAE (Wan 2.1's
-    class) in ComfyUI's default bf16; else ``vae`` as it is, ``--bf16-vae`` included. Its
-    activations peak near 23, and the decode takes the same time."""
-    if vae is None or not isinstance(vae.first_stage_model, WanVAE):
+    class) in ComfyUI's default bf16 or the FLUX.2 VAE (the one with a BatchNorm on its latent)
+    in the fp32 the moss-image node's loaders fix; else ``vae`` as it is, ``--bf16-vae`` and
+    ``--fp32-vae`` included. Activations peak near 23 and 590."""
+    if vae is None:
         return vae
-    if vae.vae_dtype != torch.bfloat16 or comfy.model_management.args.bf16_vae:
+    args = comfy.model_management.args
+    if isinstance(vae.first_stage_model, WanVAE):
+        takes = vae.vae_dtype == torch.bfloat16 and not args.bf16_vae
+    elif getattr(vae.first_stage_model, "bn", None) is not None:
+        takes = (
+            vae.vae_dtype == torch.float32
+            and not args.fp32_vae
+            and comfy.model_management.should_use_fp16(vae.device)
+        )
+    else:
+        takes = False
+    if not takes:
         return vae
     logger.info("Optimized Sorry: the VAE runs in fp16.")
     return comfy.sd.VAE(sd=vae.get_sd(), device=vae.device, dtype=torch.float16)
@@ -218,8 +231,9 @@ def _options():
 _VAE_INPUT = {
     "vae": ("VAE", {
         "tooltip": "Optional. The Qwen-Image VAE (Anima's) comes out in fp16 instead of ComfyUI's "
-        "bf16: closer to an fp32 decode at the same speed. Use the VAE output for VAE Decode. "
-        "Another VAE passes through unchanged.",
+        "bf16: closer to an fp32 decode at the same speed. The FLUX.2 VAE (MOSS-Image's) comes out "
+        "in fp16 where its loader holds it in fp32: faster, on less VRAM. Use the VAE output for "
+        "VAE Decode. Another VAE passes through unchanged.",
     }),
 }
 

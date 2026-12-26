@@ -39,8 +39,9 @@ and so is any LoRA added after the loader node alone.
 
 Both nodes take an optional **vae** and give it back. The Qwen-Image VAE, which Anima uses, comes
 out in fp16 instead of ComfyUI's bf16, closer to an fp32 decode at the same speed; connect the
-node's VAE output to VAE Decode. Any other VAE passes through. (`--fp16-vae` at launch does this
-for every VAE.)
+node's VAE output to VAE Decode. The FLUX.2 VAE, which MOSS-Image uses, comes out in fp16 where the
+moss-image node's loaders hold it in fp32: 77 dB from the fp32 decode, 112 ms against 257 and 0.65 GiB
+against 2.9 at 1 MP. ComfyUI's Load VAE already runs that one in fp16. Any other VAE passes through.
 
 The model is detected from its DiT. Any other DiT with a block list gets the per-block compile
 only.
